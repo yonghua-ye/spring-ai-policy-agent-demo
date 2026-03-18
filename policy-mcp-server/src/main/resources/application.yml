@@ -1,0 +1,31 @@
+server:
+  port: 8081
+
+spring:
+  profiles:
+    active: local
+  jpa:
+    open-in-view: false
+  datasource:
+    url: jdbc:postgresql://localhost:5432/ai_policy
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:user123}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      connection-timeout: 30000
+      maximum-pool-size: 10
+  ai:
+    model:
+      embedding: ollama
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      embedding:
+        options:
+          model: ${EMBEDDING_MODEL:bge-m3:latest}
+    vectorstore:
+      pgvector:
+        initialize-schema: ${VECTORSTORE_INIT:false}
+        dimensions: 1024
+        table-name: policy_vector_store
+        index-type: none
+        distance-type: cosine_distance

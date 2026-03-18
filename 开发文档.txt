@@ -1,0 +1,333 @@
+  新项目架构设计总结                                                                       
+                                                                                                                                                                                                                                   
+  完整架构设计文档                                                                                                                                                                                                                 
+                                                                                                                                                                                                                                   
+  spring-ai-policy-agent-demo/                                                                                                                                                                                                     
+  ├── pom.xml                          # 父工程                                                                                                                                                                                    
+  │                                                                                                                                                                                                                                
+  ├── policy-mcp-server/               # 政策数据服务 (端口：8081)                                                                                                                                                                 
+  │   ├── pom.xml                                                                                                                                                                                                                  
+  │   └── src/main/
+  │       ├── java/.../
+  │       │   ├── PolicyMcpServerApplication.java
+  │       │   ├── controller/PolicyController.java    # POST /api/policy/import (文件上传)
+  │       │   │                                       # GET  /api/policy/search?q=xxx
+  │       │   ├── service/PolicyService.java          # 文件解析 + 向量化
+  │       │   ├── repository/
+  │       │   │   └── PolicyRepository.java           # Pgvector 向量相似度检索
+  │       │   ├── entity/PolicyDocument.java          # @Table + @VectorIndex
+  │       │   └── tools/PolicyMcpTools.java           # @Tool 暴露 MCP 能力
+  │       └── resources/
+  │           └── application.yml                     # PostgreSQL + DashScope 配置
+  │
+  ├── policy-agent/                    # 政策处理 Agent (端口：8082)
+  │   ├── pom.xml
+  │   └── src/main/
+  │       ├── java/.../
+  │       │   ├── PolicyAgentApplication.java
+  │       │   ├── agent/
+  │       │   │   ├── PlanningAgent           # 政策问题分类器
+  │       │   │   ├── PolicyRetrievalAgent    # 调用 policy-mcp-server 检索
+  │       │   │   ├── AnalysisAgent           # 条款分析
+  │       │   │   ├── WritingAgent            # 流式生成报告
+  │       │   │   ├── ReviewAgent             # 质量审核
+  │       │   │   └── GeneralResponseAgent    # 通用问答
+  │       │   ├── config/PolicyAgentConfig.java   # Graph 编排定义
+  │       │   └── model/PolicyContext.java        # 上下文状态对象
+  │       └── resources/
+  │           └── application.yml
+  │
+  ├── supervisor-agent/                # 总控服务 (端口：10008)
+  │   ├── pom.xml
+  │   └── src/main/
+  │       ├── java/.../
+  │       │   ├── SupervisorAgentApplication.java
+  │       │   ├── config/
+  │       │   │   ├── SupervisorAgentConfig.java   # LlmRoutingAgent 路由
+  │       │   │   └── WebConfig.java               # CORS 跨域
+  │       │   ├── controller/
+  │       │   │   └── ChatController.java          # GET /api/chat (SSE 流)
+  │       │   └── service/ChatService.java         # 调用 policy-agent
+  │       └── resources/
+  │           └── application.yml                  # Nacos A2A + DashScope
+  │
+  ├── frontend/                        # Vue3 前端 (复用源项目)
+  │   ├── package.json
+  │   ├── vite.config.ts
+  │   └── src/
+  │       ├── api/chat.ts                       # SSE 流式请求
+  │       ├── components/ChatInterface.vue      # 聊天界面
+  │       └── stores/config.ts                  # API 地址配置
+  │
+  └── docs/
+      └── ARCHITECTURE.md                        # 架构文档
+
+  ---
+  数据模型设计
+
+  PolicyDocument 实体
+  字段名          类型           说明
+  ─────────────────────────────────────────────
+  id              VARCHAR(36)    主键
+  policy_name     VARCHAR(255)   政策名称
+  content         TEXT           条款内容 (向量化字段)
+  embedding       VECTOR(1536)   DashScope embedding
+  policy_date     DATE           发布日期
+  source_url      VARCHAR(500)   来源链接
+  attachment_id   VARCHAR(36)    关联附件 ID
+  created_at      TIMESTAMP      创建时间
+
+  ---
+  API 接口设计
+
+  ┌───────────────────┬────────────────────┬───────────┬──────────────┐
+  │       服务        │        端点        │   方法    │     说明     │
+  ├───────────────────┼────────────────────┼───────────┼──────────────┤
+  │ supervisor-agent  │ /api/chat          │ GET (SSE) │ 聊天流式输出 │
+  ├───────────────────┼────────────────────┼───────────┼──────────────┤
+  │ supervisor-agent  │ /api/health        │ GET       │ 健康检查     │
+  ├───────────────────┼────────────────────┼───────────┼──────────────┤
+  │ policy-mcp-server │ /api/policy/import │ POST      │ 文件上传解析 │
+  ├───────────────────┼────────────────────┼───────────┼──────────────┤
+  │ policy-mcp-server │ /api/policy/search │ GET       │ 向量检索     │
+  ├───────────────────┼────────────────────┼───────────┼──────────────┤
+  │ policy-mcp-server │ /mcp/tools         │ GET       │ MCP 工具发现 │
+  └───────────────────┴────────────────────┴───────────┴──────────────┘
+
+  ---
+  前端对接配置
+
+  // frontend/.env
+  VITE_API_BASE_URL=http://localhost:10008
+  VITE_DEFAULT_CHAT_ID=chat_001
+  VITE_DEFAULT_USER_ID=user_001
+
+  ---
+  核心依赖版本
+
+  <properties>
+    <java.version>17</java.version>
+    <spring-boot.version>3.2.0</spring-boot.version>
+    <spring-ai.version>1.0.0</spring-ai.version>
+    <spring-ai-alibaba.version>1.0.0.4</spring-ai-alibaba.version>
+    <postgresql.version>42.7.3</postgresql.version>
+    <pgvector.version>0.1.6</pgvector.version>
+  </properties>
+
+  ---
+
+
+ Agent 编排流程详细设计                                                                                                                                                                                                           
+                                                                                                                                                                                                                                   
+  1. Graph 状态机结构
+                                                                                                                                                                                                                                   
+  ┌──────────────────────────────────────────────────────────────────────┐
+  │                         START (input)                                │                                                                                                                                                         
+  │                         messages = []                                │
+  └─────────────────────────────┬────────────────────────────────────────┘
+                                │
+                                ▼
+                      ┌─────────────────┐
+                      │  PlanningAgent  │  ← 节点 1: 问题分类
+                      │  (规划节点)      │
+                      └────────┬────────┘
+                               │
+                ┌──────────────┴──────────────┐
+                │                             │
+           policyQuestion=true          policyQuestion=false
+                │                             │
+                ▼                             ▼
+      ┌─────────────────┐           ┌───────────────────┐
+      │ PolicyRetrieval │           │ GeneralResponse   │
+      │     Agent       │           │     Agent         │
+      │  (检索节点)      │           │   (通用节点)       │
+      └────────┬────────┘           └─────────┬─────────┘
+               │                              │
+               ▼                              │
+      ┌─────────────────┐                     │
+      │ AnalysisAgent   │                     │
+      │  (分析节点)      │                     │
+      └────────┬────────┘                     │
+               │                              │
+               ▼                              │
+      ┌─────────────────┐                     │
+      │  WritingAgent   │                     │
+      │  (写作节点)      │                     │
+      └────────┬────────┘                     │
+               │                              │
+               ▼                              │
+      ┌─────────────────┐                     │
+      │  ReviewAgent    │                     │
+      │  (审核节点)      │                     │
+      └────────┬────────┘                     │
+               │                              │
+               └──────────────┬───────────────┘
+                              │
+                              ▼
+                      ┌─────────────────┐
+                      │      END        │
+                      │  (output: final_report)
+                      └─────────────────┘
+
+  ---
+  2. 状态上下文 (PolicyContext)
+
+  字段名               类型              说明
+  ─────────────────────────────────────────────────────────
+  question            String           用户原始问题
+  policyQuestion      boolean          是否为政策问题
+  matchedPolicies     List<Policy>     检索到的政策
+  policyOriginalText  String           政策原文拼接
+  analysis            String           分析结果
+  interpretationDraft String           解读草稿
+  finalReport         String           最终报告
+  workflow            List<String>     执行轨迹
+
+  ---
+  3. 各 Agent 详细设计
+
+  节点 1: PlanningAgent (问题分类)
+
+  输入：messages = ["用户问题"]
+  处理：
+    1. 提取用户问题
+    2. 关键词匹配 (政策/规定/补贴/税收/合规/申报...)
+    3. 设置 policyQuestion 标志
+  输出：
+    - policyQuestion = true/false
+    - workflow += "planning-agent: classification=xxx"
+
+  路由条件边 (Conditional Edge):
+  if (context.isPolicyQuestion()) {
+      return "policy-retrieval-agent";
+  } else {
+      return "general-response-agent";
+  }
+
+  ---
+  节点 2: PolicyRetrievalAgent (向量检索)
+
+  输入：question
+  处理:
+    1. 调用 policy-mcp-server 检索接口
+    2. 获取 Top-K 相似政策文档
+    3. 拼接 policyOriginalText
+  输出:
+    - matchedPolicies = [PolicyDoc1, PolicyDoc2, ...]
+    - policyOriginalText = "政策 1 内容\n\n政策 2 内容..."
+    - workflow += "retrieval-agent: matched=5"
+
+  ---
+  节点 3: AnalysisAgent (条款分析)
+
+  输入：policyOriginalText, question
+  处理:
+    1. 调用 LLM 分析政策条款
+    2. 提取与问题相关的关键条款
+    3. 生成分析摘要
+  输出:
+    - analysis = "关键条款分析结果..."
+    - workflow += "analysis-agent: clauses=3"
+
+  ---
+  节点 4: WritingAgent (报告生成)
+
+  输入：analysis, question, policyOriginalText
+  处理:
+    1. 调用 LLM 生成政策解读报告
+    2. 结构化输出 (背景/条款/解读/建议)
+    3. 支持流式输出 (SSE)
+  输出:
+    - interpretationDraft = 初稿
+    - finalReport = 最终报告
+    - workflow += "writing-agent: tokens=500"
+
+  ---
+  节点 5: ReviewAgent (质量审核)
+
+  输入：finalReport
+  处理:
+    1. 检查报告完整性
+    2. 检查引用准确性
+    3. 可选：调用 LLM 评估质量
+  输出:
+    - workflow += "review-agent: passed=true"
+    - (可选) feedback = "需要改进..."
+
+  ---
+  节点 6: GeneralResponseAgent (通用问答)
+
+  输入：question
+  处理:
+    1. 直接调用 LLM 回答
+    2. 不涉及政策检索
+  输出:
+    - finalReport = 通用回答
+    - workflow += "general-agent: direct-response"
+
+  ---
+  4. Graph 配置示例 (KeyStrategy)
+
+  状态工厂定义:
+  ┌─────────────────────────────────────┐
+  │ "messages"      → ReplaceStrategy   │  // 消息历史
+  │ "question"      → ReplaceStrategy   │  // 用户问题
+  │ "policyQuestion"→ ReplaceStrategy   │  // 分类标志
+  │ "matchedPolicies"→ AppendStrategy   │  // 累积政策
+  │ "analysis"      → ReplaceStrategy   │  // 分析结果
+  │ "finalReport"   → ReplaceStrategy   │  // 最终报告
+  │ "workflow"      → AppendStrategy    │  // 执行轨迹
+  └─────────────────────────────────────┘
+
+  ---
+  5. 完整执行流程示例
+
+  用户问题: "小微企业如何申请科技创新补贴？"
+
+  Step 1: PlanningAgent
+    ├─ 输入："小微企业如何申请科技创新补贴？"
+    ├─ 识别关键词："补贴"、"申请"
+    └─ 输出：policyQuestion = true
+
+  Step 2: PolicyRetrievalAgent
+    ├─ 向量检索：embedding("小微企业 科技创新 补贴 申请")
+    ├─ 匹配政策：
+    │   - 《科技企业孵化器认定管理办法》
+    │   - 《小微企业创业创新示范基地认定管理办法》
+    │   - 《科技创新资金申报指南》
+    └─ 输出：matchedPolicies = 3 条
+
+  Step 3: AnalysisAgent
+    ├─ 分析关键条款：
+    │   - 申报条件：注册满 2 年、研发占比≥5%
+    │   - 申报材料：申请表、审计报告、知识产权证明
+    │   - 申报时间：每年 3-4 月
+    └─ 输出：analysis = "..."
+
+  Step 4: WritingAgent
+    ├─ 生成结构化报告：
+    │   【政策依据】xxx
+    │   【申报条件】xxx
+    │   【申报流程】xxx
+    │   【注意事项】xxx
+    └─ 输出：finalReport = "..."
+
+  Step 5: ReviewAgent
+    ├─ 检查：引用准确、结构完整
+    └─ 输出：审核通过
+
+  Step 6: END
+    └─ 返回 finalReport 给用户
+
+  ---
+  6. 异常处理流程
+
+  ┌─────────────────────────────────────────────────────┐
+  │  异常类型              │  处理策略                  │
+  ├─────────────────────────────────────────────────────┤
+  │  检索无结果            │  返回"未找到相关政策"       │
+  │  LLM 调用失败           │  降级到 GeneralResponse    │
+  │  报告质量不通过         │  重新生成 (max 3 次)        │
+  │  超时                  │  返回已生成部分 + 提示       │
+  └─────────────────────────────────────────────────────┘
+

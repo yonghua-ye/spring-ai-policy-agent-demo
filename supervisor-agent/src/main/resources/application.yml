@@ -1,0 +1,22 @@
+server:
+  port: ${SERVER_PORT:10008}
+
+policy-agent:
+  url: ${POLICY_AGENT_URL:http://localhost:8082}
+
+# 若存在 application-local.yml 则自动加载（可配置 api-key）
+spring:
+  config:
+    import: optional:classpath:application-local.yml
+  autoconfigure:
+    exclude:
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiEmbeddingAutoConfiguration
+  ai:
+    openai:
+      base-url: ${LLM_BASE_URL:https://api.deepseek.com}
+      api-key: ${LLM_API_KEY:}
+      chat:
+        options:
+          model: ${LLM_MODEL:deepseek-chat}
+          temperature: 0.3
+          max-tokens: 1024

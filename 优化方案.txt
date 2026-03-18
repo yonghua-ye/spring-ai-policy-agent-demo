@@ -1,0 +1,264 @@
+---
+  可扩展 Agent 架构设计                                                                                                                                                                                                            
+   
+  1. 整体架构                                                                                                                                                                                                                      
+                  
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │                          前端 (Vue3)                                │
+  │                     /api/chat?agent_id=xxx                          │
+  └─────────────────────────────┬───────────────────────────────────────┘
+                                │
+                                ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │                      supervisor-agent                               │
+  │  ┌───────────────────────────────────────────────────────────────┐  │
+  │  │                    AgentRouter (动态路由)                      │  │
+  │  │                                                               │  │
+  │  │  根据 agent_id 路由到:                                         │  │
+  │  │  - policy-agent (政策问答)                                     │  │
+  │  │  - order-agent (订单处理) ← 新增                               │  │
+  │  │  - hr-agent (HR 咨询) ← 新增                                   │  │
+  │  │  - finance-agent (财务助手) ← 新增                             │  │
+  │  └───────────────────────────────────────────────────────────────┘  │
+  └─────────────────────────────────────────────────────────────────────┘
+                                │
+          ┌─────────────────────┼─────────────────────┐
+          ▼                     ▼                     ▼
+  ┌───────────────┐    ┌───────────────┐    ┌───────────────┐
+  │ policy-agent  │    │  order-agent  │    │   hr-agent    │
+  │ (政策问答)     │    │  (订单处理)    │    │  (HR 咨询)     │
+  └───────────────┘    └───────────────┘    └───────────────┘
+
+  ---
+  2. Agent 注册中心设计
+
+  核心思想：每个新 Agent 只需在 Nacos 注册，前端无感切换。
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │                    Nacos 注册中心                            │
+  │                                                             │
+  │  服务列表：                                                  │
+  │  ├── policy_agent → http://localhost:8082                   │
+  │  ├── order_agent  → http://localhost:8083                   │
+  │  ├── hr_agent     → http://localhost:8084                   │
+  │  └── finance_agent→ http://localhost:8085                   │
+  └─────────────────────────────────────────────────────────────┘
+
+  ---
+  3. 前端改造方案
+
+  只需修改一处配置，支持动态切换 Agent：
+
+  // stores/config.ts
+  export interface AgentConfig {
+    id: string           // 新增：agent_id
+    name: string
+    baseUrl: string
+    description: string
+  }
+
+  // 默认支持的 Agent 列表
+  export const AGENT_LIST: AgentConfig[] = [
+    { id: 'policy_agent', name: '政策问答助手', baseUrl: 'http://localhost:10008', description: '政策解读与咨询' },
+    { id: 'order_agent', name: '订单助手', baseUrl: 'http://localhost:10008', description: '订单查询与处理' },
+    { id: 'hr_agent', name: 'HR 助手', baseUrl: 'http://localhost:10008', description: '人事制度咨询' },
+  ]
+
+  ChatInterface 组件改造：
+
+  <!-- 新增 Agent 选择器 -->
+  <template>
+    <div class="agent-selector">
+      <select v-model="selectedAgent">
+        <option v-for="agent in agentList" :key="agent.id" :value="agent.id">
+          {{ agent.name }}
+        </option>
+      </select>
+    </div>
+
+    <!-- 原有聊天界面保持不变 -->
+    <ChatInterface :agent_id="selectedAgent" />
+  </template>
+
+  ---
+  4. 新 Agent 开发模板
+
+  开发一个新 Agent（例如 hr-agent），只需遵循以下结构：
+
+  hr-agent/
+  ├── pom.xml                    # 继承父工程
+  ├── src/main/java/.../
+  │   ├── HrAgentApplication.java
+  │   ├── config/
+  │   │   └── HrAgentConfig.java    # 定义 Graph 编排
+  │   ├── agent/
+  │   │   ├── HrRoutingAgent.java   # 路由/分类
+  │   │   ├── PolicyQueryAgent.java # 制度查询
+  │   │   └── LeaveCalcAgent.java   # 假期计算
+  │   └── tools/
+  │       └── HrTools.java          # @Tool 标注工具方法
+  └── src/main/resources/
+      └── application.yml           # 注册到 Nacos
+
+  关键配置（application.yml）：
+
+  spring:
+    application:
+      name: hr-agent
+    ai:
+      alibaba:
+        a2a:
+          nacos:
+            server-addr: ${NACOS_ADDR}
+            namespace: multi-agent
+      dashscope:
+        api-key: ${DASHSCOPE_API_KEY}
+
+  # Agent 元数据（用于前端展示）
+  agent:
+    id: hr_agent
+    name: HR 助手
+    description: 人事制度咨询、假期计算、考勤查询
+
+  ---
+  5. Supervisor 动态路由
+
+  改造 SupervisorAgent 支持动态发现：
+
+  @Configuration
+  public class AgentRouterConfig {
+
+      @Bean
+      public LlmRoutingAgent routerAgent(
+          ChatModel chatModel,
+          AgentCardProvider agentCardProvider  // Nacos 发现
+      ) {
+          // 动态获取所有已注册 Agent
+          List<AgentCard> allAgents = agentCardProvider.getAllCards();
+
+          // 构建远程 Agent 代理
+          List<A2aRemoteAgent> remoteAgents = allAgents.stream()
+              .map(card -> A2aRemoteAgent.builder()
+                  .name(card.getName())
+                  .description(card.getDescription())
+                  .agentCardProvider(agentCardProvider)
+                  .build())
+              .toList();
+
+          return LlmRoutingAgent.builder()
+              .name("router-agent")
+              .model(chatModel)
+              .description("根据用户问题路由到合适的 Agent")
+              .subAgents(remoteAgents)
+              .build();
+      }
+  }
+
+  ---
+  6. 统一 API 接口规范
+
+  所有 Agent 遵循统一的 A2A 接口规范：
+
+  POST /a2a/send
+  Content-Type: application/json
+
+  {
+    "chat_id": "xxx",
+    "user_id": "xxx",
+    "message": "用户问题"
+  }
+
+  响应:
+  {
+    "success": true,
+    "data": "Agent 回答",
+    "workflow": ["step1", "step2"]  // 执行轨迹
+  }
+
+  ---
+  7. 前端调用逻辑
+
+  // api/chat.ts
+  export async function sendToAgent(
+    agentId: string,
+    message: string
+  ) {
+    const response = await fetch(
+      `http://localhost:10008/a2a/send?agent_id=${agentId}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: config.chatId,
+          user_id: config.userId,
+          message: message
+        })
+      }
+    )
+    return response.body  // SSE Stream
+  }
+
+  ---
+  8. 扩展流程图
+
+  新增 Agent 步骤:
+  ┌─────────────────────────────────────────────────────────────┐
+  │  1. 创建新模块 (hr-agent/)                                   │
+  │     └─ 复制 policy-agent 结构，修改业务逻辑                   │
+  │                                                             │
+  │  2. 配置 application.yml                                    │
+  │     └─ spring.application.name = hr-agent                   │
+  │     └─ 注册到 Nacos                                         │
+  │                                                             │
+  │  3. 在父 pom.xml 添加模块引用                                │
+  │     <module>hr-agent</module>                               │
+  │                                                             │
+  │  4. 前端 agentList 添加配置 (可选，自动发现则跳过)             │
+  │                                                             │
+  │  5. 启动服务 → 完成 ✅                                       │
+  └─────────────────────────────────────────────────────────────┘
+
+  ---
+  9. 最终效果
+
+  前端界面:
+  ┌─────────────────────────────────────────────┐
+  │  [选择 Agent: ▼ 政策问答助手]                 │
+  │  ─────────────────────────────────────────  │
+  │  用户：小微企业如何申请补贴？                 │
+  │  ─────────────────────────────────────────  │
+  │  政策助手：根据《科技创新资金申报指南》...    │
+  │  ─────────────────────────────────────────  │
+  │  [输入框...]                                 │
+  └─────────────────────────────────────────────┘
+
+  切换 Agent 后:
+  ┌─────────────────────────────────────────────┐
+  │  [选择 Agent: ▼ HR 助手]                      │
+  │  ─────────────────────────────────────────  │
+  │  用户：年假如何计算？                        │
+  │  ─────────────────────────────────────────  │
+  │  HR 助手：根据《职工带薪年休假条例》...        │
+  │  ─────────────────────────────────────────  │
+  │  [输入框...]                                 │
+  └─────────────────────────────────────────────┘
+
+  ---
+  总结
+
+  ┌───────────────────────────┬────────────────┬────────────────────────┬──────────────┐
+  │         扩展类型          │ 需要改前端吗？ │ 需要改 Supervisor 吗？ │    工作量    │
+  ├───────────────────────────┼────────────────┼────────────────────────┼──────────────┤
+  │ 新 Agent (Nacos 自动发现) │ ❌ (自动发现)  │ ❌ (LLM 自动路由)      │ 只写新 Agent │
+  ├───────────────────────────┼────────────────┼────────────────────────┼──────────────┤
+  │ 新 Agent (手动配置)       │ ✅ 加一行配置  │ ❌                     │ 只写新 Agent │
+  ├───────────────────────────┼────────────────┼────────────────────────┼──────────────┤
+  │ 修改现有 Agent            │ ❌             │ ❌                     │ 只改对应模块 │
+  └───────────────────────────┴────────────────┴────────────────────────┴──────────────┘
+
+  核心优势：
+  1. 前端零感知 - 一套 UI 适配所有 Agent
+  2. 热插拔 - 新增 Agent 只需启动服务，Nacos 自动发现
+  3. 统一规范 - A2A 协议保证接口一致性
+
+  需要我展开说明某个部分吗？
