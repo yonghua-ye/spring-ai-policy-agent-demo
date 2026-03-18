@@ -16,7 +16,7 @@ spring-ai-policy-agent-demo/
 ## 快速开始
 
 ### 1. 环境要求
-
+****
 - JDK 17
 - PostgreSQL (含 pgvector 扩展)
 - Node.js 18+
